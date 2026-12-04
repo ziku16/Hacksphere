@@ -1,0 +1,57 @@
+import Fastify from 'fastify';
+import { operationsRoutes } from './routes/operations';
+import { closeDatabase } from './db/database';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+const app = Fastify({
+  logger: {
+    transport: {
+      target: 'pino-pretty',
+      options: {
+        colorize: true,
+        translateTime: 'HH:MM:ss Z',
+        ignore: 'pid,hostname',
+      },
+    },
+  },
+});
+
+// Register routes
+await app.register(operationsRoutes);
+
+// Global error handler
+app.setErrorHandler((error, request, reply) => {
+  request.log.error(error);
+  return reply.status(500).send({
+    success: false,
+    error: error.message,
+    message: 'Internal server error',
+  });
+});
+
+// Graceful shutdown
+const shutdown = async () => {
+  app.log.info('Shutting down...');
+  closeDatabase();
+  await app.close();
+  process.exit(0);
+};
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+// Start server
+const start = async () => {
+  try {
+    const port = parseInt(process.env.PORT || '3001', 10);
+    await app.listen({ port, host: '0.0.0.0' });
+    app.log.info(`ReliefOps AI Backend running on http://localhost:${port}`);
+  } catch (err) {
+    app.log.error(err);
+    process.exit(1);
+  }
+};
+
+start();

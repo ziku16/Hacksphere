@@ -1,0 +1,1152 @@
+openapi: 3.0.3
+info:
+  title: ReliefOps AI API
+  version: 1.0.0
+  description: Backend API for Hacksphere 2026 Flood Relief Camp Planning
+servers:
+  - url: http://localhost:3001
+    description: Development server
+paths:
+  /api/operations/run:
+    post:
+      summary: Initial planning from a text file
+      operationId: runOperations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - messageFilePath
+              properties:
+                messageFilePath:
+                  type: string
+                  description: Path to the text file containing messages
+      responses:
+        '200':
+          description: Successful initial plan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunOperationsResponse'
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/operations/messages:
+    post:
+      summary: Process a new message and update the plan
+      operationId: processMessage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProcessMessageRequest'
+      responses:
+        '200':
+          description: Updated plan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessMessageResponse'
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/operations/current:
+    get:
+      summary: Get the latest operational plan
+      operationId: getCurrentPlan
+      responses:
+        '200':
+          description: Current operational plan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentPlanResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/operations/trace:
+    get:
+      summary: Get full model execution trace
+      operationId: getTrace
+      responses:
+        '200':
+          description: Model execution trace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/operations/rejections:
+    get:
+      summary: Get rejected, stale, and conflicting messages
+      operationId: getRejections
+      responses:
+        '200':
+          description: List of rejected messages
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RejectionsResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/operations/health:
+    get:
+      summary: Backend health check
+      operationId: getHealth
+      responses:
+        '200':
+          description: Health status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /api/operations/export:
+    get:
+      summary: Export final plan and trace
+      operationId: exportPlan
+      responses:
+        '200':
+          description: Exported plan and trace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportResponse'
+        '500':
+          description: Server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    # Core Types
+    RawMessage:
+      type: object
+      required:
+        - id
+        - source
+        - date
+        - content
+        - language
+        - receivedAt
+      properties:
+        id:
+          type: string
+        source:
+          type: string
+        date:
+          type: string
+        content:
+          type: string
+        language:
+          type: string
+          enum: [english, roman_urdu, mixed]
+        receivedAt:
+          type: string
+
+    ExtractedFact:
+      type: object
+      required:
+        - id
+        - type
+        - source
+        - date
+        - confidence
+        - data
+        - rawText
+        - isStale
+        - isConflicting
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [camp_info, family_count, ration_info, supplier_price, transport_info, road_status, medical_info, budget_info, volunteer_info, operation_dates, constraint, irrelevant]
+        source:
+          type: string
+        date:
+          type: string
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        data:
+          type: object
+        rawText:
+          type: string
+        replacesFactId:
+          type: string
+        isStale:
+          type: boolean
+        isConflicting:
+          type: boolean
+        conflictReason:
+          type: string
+
+    AreaTag:
+      type: string
+      enum: [reading, shelter, food, transport, medical, budget, shifts]
+
+    ModelCallTrace:
+      type: object
+      required:
+        - callNumber
+        - modelName
+        - areaTag
+        - input
+        - output
+        - inputTokens
+        - outputTokens
+        - totalTokens
+        - status
+        - durationMs
+        - timestamp
+      properties:
+        callNumber:
+          type: integer
+        modelName:
+          type: string
+        areaTag:
+          $ref: '#/components/schemas/AreaTag'
+        input:
+          type: string
+        output:
+          type: string
+        inputTokens:
+          type: integer
+        outputTokens:
+          type: integer
+        totalTokens:
+          type: integer
+        status:
+          type: string
+          enum: [success, error, timeout]
+        durationMs:
+          type: integer
+        timestamp:
+          type: string
+        errorMessage:
+          type: string
+
+    TraceSummary:
+      type: object
+      required:
+        - calls
+        - totalInputTokens
+        - totalOutputTokens
+        - totalTokens
+        - byArea
+      properties:
+        calls:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelCallTrace'
+        totalInputTokens:
+          type: integer
+        totalOutputTokens:
+          type: integer
+        totalTokens:
+          type: integer
+        byArea:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              calls:
+                type: integer
+              tokens:
+                type: integer
+
+    # Planning Types
+    Camp:
+      type: object
+      required:
+        - id
+        - name
+        - capacity
+        - currentOccupancy
+        - womenChildrenCapacity
+        - womenChildrenOccupancy
+        - accessibleBy
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        capacity:
+          type: integer
+        currentOccupancy:
+          type: integer
+        womenChildrenCapacity:
+          type: integer
+        womenChildrenOccupancy:
+          type: integer
+        accessibleBy:
+          type: array
+          items:
+            type: string
+            enum: [truck, pickup, van]
+
+    ShelterPlan:
+      type: object
+      required:
+        - camps
+        - totalCapacity
+        - totalOccupancy
+        - totalWomenChildrenCapacity
+        - totalWomenChildrenOccupancy
+        - familiesNeedingShelter
+        - beddingKitsNeeded
+        - beddingKitCost
+        - totalBeddingCost
+        - constraints
+      properties:
+        camps:
+          type: array
+          items:
+            $ref: '#/components/schemas/Camp'
+        totalCapacity:
+          type: integer
+        totalOccupancy:
+          type: integer
+        totalWomenChildrenCapacity:
+          type: integer
+        totalWomenChildrenOccupancy:
+          type: integer
+        familiesNeedingShelter:
+          type: integer
+        beddingKitsNeeded:
+          type: integer
+        beddingKitCost:
+          type: integer
+        totalBeddingCost:
+          type: integer
+        constraints:
+          type: array
+          items:
+            type: string
+
+    FoodPlan:
+      type: object
+      required:
+        - familyCount
+        - rationKgPerFamilyPerDay
+        - days
+        - totalRationKg
+        - pricePerKg
+        - totalFoodCost
+        - supplierName
+        - supplierPriceDate
+        - dailyRequirementKg
+        - deliverySchedule
+        - constraints
+      properties:
+        familyCount:
+          type: integer
+        rationKgPerFamilyPerDay:
+          type: integer
+        days:
+          type: integer
+        totalRationKg:
+          type: integer
+        pricePerKg:
+          type: integer
+        totalFoodCost:
+          type: integer
+        supplierName:
+          type: string
+        supplierPriceDate:
+          type: string
+        dailyRequirementKg:
+          type: integer
+        deliverySchedule:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeliverySchedule'
+        constraints:
+          type: array
+          items:
+            type: string
+
+    DeliverySchedule:
+      type: object
+      required:
+        - day
+        - date
+        - rationKg
+        - truckTrips
+        - pickupTrips
+        - vanTrips
+      properties:
+        day:
+          type: integer
+        date:
+          type: string
+        rationKg:
+          type: integer
+        truckTrips:
+          type: integer
+        pickupTrips:
+          type: integer
+        vanTrips:
+          type: integer
+
+    Vehicle:
+      type: object
+      required:
+        - id
+        - type
+        - capacityKg
+        - costPerTrip
+        - hasGenerator
+        - hasColdBox
+        - accessibleCamps
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [truck, pickup, van]
+        capacityKg:
+          type: integer
+        costPerTrip:
+          type: integer
+        hasGenerator:
+          type: boolean
+        hasColdBox:
+          type: boolean
+        accessibleCamps:
+          type: array
+          items:
+            type: string
+
+    RoadClosure:
+      type: object
+      required:
+        - location
+        - description
+        - affectedVehicleTypes
+        - source
+        - date
+      properties:
+        location:
+          type: string
+        description:
+          type: string
+        affectedVehicleTypes:
+          type: array
+          items:
+            type: string
+            enum: [truck, pickup, van]
+        source:
+          type: string
+        date:
+          type: string
+
+    VehicleTrip:
+      type: object
+      required:
+        - vehicleId
+        - vehicleType
+        - from
+        - to
+        - cargoType
+        - cargoWeightKg
+        - cost
+      properties:
+        vehicleId:
+          type: string
+        vehicleType:
+          type: string
+          enum: [truck, pickup, van]
+        from:
+          type: string
+        to:
+          type: string
+        cargoType:
+          type: string
+          enum: [food, medical, shelter]
+        cargoWeightKg:
+          type: integer
+        cost:
+          type: integer
+
+    DailyTripPlan:
+      type: object
+      required:
+        - day
+        - date
+        - foodTrips
+        - medicalTrips
+        - shelterTrips
+      properties:
+        day:
+          type: integer
+        date:
+          type: string
+        foodTrips:
+          type: array
+          items:
+            $ref: '#/components/schemas/VehicleTrip'
+        medicalTrips:
+          type: array
+          items:
+            $ref: '#/components/schemas/VehicleTrip'
+        shelterTrips:
+          type: array
+          items:
+            $ref: '#/components/schemas/VehicleTrip'
+
+    TransportPlan:
+      type: object
+      required:
+        - vehicles
+        - roadClosures
+        - dailyTrips
+        - totalCost
+        - constraints
+      properties:
+        vehicles:
+          type: array
+          items:
+            $ref: '#/components/schemas/Vehicle'
+        roadClosures:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoadClosure'
+        dailyTrips:
+          type: array
+          items:
+            $ref: '#/components/schemas/DailyTripPlan'
+        totalCost:
+          type: integer
+        constraints:
+          type: array
+          items:
+            type: string
+
+    DoctorAvailability:
+      type: object
+      required:
+        - name
+        - availableUntil
+        - camps
+        - specialties
+      properties:
+        name:
+          type: string
+        availableUntil:
+          type: string
+        camps:
+          type: array
+          items:
+            type: string
+        specialties:
+          type: array
+          items:
+            type: string
+
+    ColdChainRequirement:
+      type: object
+      required:
+        - item
+        - quantity
+        - requiresGenerator
+        - requiresColdBox
+        - transportVehicleType
+      properties:
+        item:
+          type: string
+        quantity:
+          type: integer
+        requiresGenerator:
+          type: boolean
+        requiresColdBox:
+          type: boolean
+        transportVehicleType:
+          type: string
+          enum: [van]
+
+    DoctorShift:
+      type: object
+      required:
+        - doctorName
+        - campId
+        - startTime
+        - endTime
+      properties:
+        doctorName:
+          type: string
+        campId:
+          type: string
+        startTime:
+          type: string
+        endTime:
+          type: string
+
+    MedicalDailySchedule:
+      type: object
+      required:
+        - day
+        - date
+        - doctorShifts
+        - medicineDeliveries
+      properties:
+        day:
+          type: integer
+        date:
+          type: string
+        doctorShifts:
+          type: array
+          items:
+            $ref: '#/components/schemas/DoctorShift'
+        medicineDeliveries:
+          type: array
+          items:
+            $ref: '#/components/schemas/VehicleTrip'
+
+    MedicalPlan:
+      type: object
+      required:
+        - totalPeople
+        - medicinePackCostPerPerson
+        - totalMedicineCost
+        - doctors
+        - coldChainRequirements
+        - vaccineInsulinNeeds
+        - dailySchedule
+        - constraints
+      properties:
+        totalPeople:
+          type: integer
+        medicinePackCostPerPerson:
+          type: integer
+        totalMedicineCost:
+          type: integer
+        doctors:
+          type: array
+          items:
+            $ref: '#/components/schemas/DoctorAvailability'
+        coldChainRequirements:
+          type: array
+          items:
+            $ref: '#/components/schemas/ColdChainRequirement'
+        vaccineInsulinNeeds:
+          type: integer
+        dailySchedule:
+          type: array
+          items:
+            $ref: '#/components/schemas/MedicalDailySchedule'
+        constraints:
+          type: array
+          items:
+            type: string
+
+    BudgetPool:
+      type: object
+      required:
+        - id
+        - name
+        - purpose
+        - totalAmount
+        - releasedAmount
+        - releaseSchedule
+        - spentAmount
+        - remainingAmount
+        - source
+        - date
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        purpose:
+          type: string
+          enum: [food, medical, shelter_transport]
+        totalAmount:
+          type: integer
+        releasedAmount:
+          type: integer
+        releaseSchedule:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReleaseSchedule'
+        spentAmount:
+          type: integer
+        remainingAmount:
+          type: integer
+        source:
+          type: string
+        date:
+          type: string
+
+    ReleaseSchedule:
+      type: object
+      required:
+        - date
+        - amount
+        - description
+      properties:
+        date:
+          type: string
+        amount:
+          type: integer
+        description:
+          type: string
+
+    BudgetAllocation:
+      type: object
+      required:
+        - poolId
+        - area
+        - amount
+        - description
+      properties:
+        poolId:
+          type: string
+        area:
+          type: string
+          enum: [food, medical, shelter, transport]
+        amount:
+          type: integer
+        description:
+          type: string
+
+    BudgetPlan:
+      type: object
+      required:
+        - pools
+        - allocations
+        - totalAvailable
+        - totalAllocated
+        - remaining
+        - constraints
+      properties:
+        pools:
+          type: array
+          items:
+            $ref: '#/components/schemas/BudgetPool'
+        allocations:
+          type: array
+          items:
+            $ref: '#/components/schemas/BudgetAllocation'
+        totalAvailable:
+          type: integer
+        totalAllocated:
+          type: integer
+        remaining:
+          type: integer
+        constraints:
+          type: array
+          items:
+            type: string
+
+    CampShiftRequirement:
+      type: object
+      required:
+        - campId
+        - campName
+        - volunteersPerShift
+        - shiftsPerDay
+        - hoursPerShift
+        - operatingHours
+      properties:
+        campId:
+          type: string
+        campName:
+          type: string
+        volunteersPerShift:
+          type: integer
+        shiftsPerDay:
+          type: integer
+        hoursPerShift:
+          type: integer
+        operatingHours:
+          type: object
+          required:
+            - start
+            - end
+          properties:
+            start:
+              type: string
+            end:
+              type: string
+
+    ShiftSchedule:
+      type: object
+      required:
+        - day
+        - date
+        - campId
+        - shiftNumber
+        - startTime
+        - endTime
+        - assignedVolunteers
+        - requiredVolunteers
+      properties:
+        day:
+          type: integer
+        date:
+          type: string
+        campId:
+          type: string
+        shiftNumber:
+          type: integer
+        startTime:
+          type: string
+        endTime:
+          type: string
+        assignedVolunteers:
+          type: integer
+        requiredVolunteers:
+          type: integer
+
+    DoctorShiftCoverage:
+      type: object
+      required:
+        - day
+        - date
+        - doctorName
+        - campId
+        - startTime
+        - endTime
+      properties:
+        day:
+          type: integer
+        date:
+          type: string
+        doctorName:
+          type: string
+        campId:
+          type: string
+        startTime:
+          type: string
+        endTime:
+          type: string
+
+    VolunteerShiftPlan:
+      type: object
+      required:
+        - totalVolunteers
+        - maxHoursPerDay
+        - camps
+        - shifts
+        - doctorCoverage
+        - constraints
+      properties:
+        totalVolunteers:
+          type: integer
+        maxHoursPerDay:
+          type: integer
+        camps:
+          type: array
+          items:
+            $ref: '#/components/schemas/CampShiftRequirement'
+        shifts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShiftSchedule'
+        doctorCoverage:
+          type: array
+          items:
+            $ref: '#/components/schemas/DoctorShiftCoverage'
+        constraints:
+          type: array
+          items:
+            type: string
+
+    RejectedMessage:
+      type: object
+      required:
+        - messageId
+        - source
+        - date
+        - content
+        - reason
+        - rejectedAt
+      properties:
+        messageId:
+          type: string
+        source:
+          type: string
+        date:
+          type: string
+        content:
+          type: string
+        reason:
+          type: string
+        rejectedAt:
+          type: string
+        modelCallId:
+          type: string
+
+    OperationalPlan:
+      type: object
+      required:
+        - id
+        - createdAt
+        - updatedAt
+        - messageIds
+        - shelter
+        - food
+        - transport
+        - medical
+        - budget
+        - shifts
+        - trace
+        - rejectedMessages
+      properties:
+        id:
+          type: string
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+        messageIds:
+          type: array
+          items:
+            type: string
+        shelter:
+          $ref: '#/components/schemas/ShelterPlan'
+        food:
+          $ref: '#/components/schemas/FoodPlan'
+        transport:
+          $ref: '#/components/schemas/TransportPlan'
+        medical:
+          $ref: '#/components/schemas/MedicalPlan'
+        budget:
+          $ref: '#/components/schemas/BudgetPlan'
+        shifts:
+          $ref: '#/components/schemas/VolunteerShiftPlan'
+        trace:
+          $ref: '#/components/schemas/TraceSummary'
+        rejectedMessages:
+          type: array
+          items:
+            $ref: '#/components/schemas/RejectedMessage'
+
+    # API Request/Response
+    RunOperationsRequest:
+      type: object
+      required:
+        - messageFilePath
+      properties:
+        messageFilePath:
+          type: string
+
+    RunOperationsResponse:
+      type: object
+      required:
+        - success
+        - planId
+        - plan
+        - trace
+        - message
+      properties:
+        success:
+          type: boolean
+        planId:
+          type: string
+        plan:
+          $ref: '#/components/schemas/OperationalPlan'
+        trace:
+          $ref: '#/components/schemas/TraceSummary'
+        message:
+          type: string
+
+    ProcessMessageRequest:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: object
+          required:
+            - source
+            - date
+            - content
+          properties:
+            source:
+              type: string
+            date:
+              type: string
+            content:
+              type: string
+
+    ProcessMessageResponse:
+      type: object
+      required:
+        - success
+        - planId
+        - plan
+        - trace
+        - updatedAreas
+        - modelCallsUsed
+        - message
+      properties:
+        success:
+          type: boolean
+        planId:
+          type: string
+        plan:
+          $ref: '#/components/schemas/OperationalPlan'
+        trace:
+          $ref: '#/components/schemas/TraceSummary'
+        updatedAreas:
+          type: array
+          items:
+            $ref: '#/components/schemas/AreaTag'
+        modelCallsUsed:
+          type: integer
+        message:
+          type: string
+
+    CurrentPlanResponse:
+      type: object
+      required:
+        - success
+        - plan
+        - message
+      properties:
+        success:
+          type: boolean
+        plan:
+          $ref: '#/components/schemas/OperationalPlan'
+        message:
+          type: string
+
+    TraceResponse:
+      type: object
+      required:
+        - success
+        - trace
+        - message
+      properties:
+        success:
+          type: boolean
+        trace:
+          $ref: '#/components/schemas/TraceSummary'
+        message:
+          type: string
+
+    RejectionsResponse:
+      type: object
+      required:
+        - success
+        - rejections
+        - message
+      properties:
+        success:
+          type: boolean
+        rejections:
+          type: array
+          items:
+            $ref: '#/components/schemas/RejectedMessage'
+        message:
+          type: string
+
+    HealthResponse:
+      type: object
+      required:
+        - success
+        - status
+        - timestamp
+        - version
+        - uptime
+      properties:
+        success:
+          type: boolean
+        status:
+          type: string
+          enum: [healthy, degraded, unhealthy]
+        timestamp:
+          type: string
+        version:
+          type: string
+        uptime:
+          type: number
+
+    ExportResponse:
+      type: object
+      required:
+        - success
+        - data
+        - filename
+        - message
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          required:
+            - plan
+            - trace
+            - rejections
+          properties:
+            plan:
+              $ref: '#/components/schemas/OperationalPlan'
+            trace:
+              $ref: '#/components/schemas/TraceSummary'
+            rejections:
+              type: array
+              items:
+                $ref: '#/components/schemas/RejectedMessage'
+        filename:
+          type: string
+        message:
+          type: string
+
+    ErrorResponse:
+      type: object
+      required:
+        - success
+        - error
+        - message
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        error:
+          type: string
+        message:
+          type: string

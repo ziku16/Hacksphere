@@ -1,0 +1,31 @@
+{
+  "name": "reliefops-backend",
+  "version": "1.0.0",
+  "description": "ReliefOps AI Backend for Hacksphere 2026",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "fastify": "^4.28.1",
+    "zod": "^3.23.8",
+    "better-sqlite3": "^9.6.0",
+    "@anthropic-ai/sdk": "^0.27.3",
+    "openai": "^4.56.0",
+    "dotenv": "^16.4.5",
+    "pino": "^9.3.2",
+    "pino-pretty": "^11.2.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.5.0",
+    "@types/better-sqlite3": "^7.6.11",
+    "typescript": "^5.5.4",
+    "tsx": "^4.16.5",
+    "vitest": "^2.0.5",
+    "@vitest/coverage-v8": "^2.0.5"
+  }
+}
