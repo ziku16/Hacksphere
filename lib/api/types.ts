@@ -268,7 +268,7 @@ export interface OperationalPlan {
 }
 
 export interface RunOperationsRequest {
-  messageFilePath: string;
+  file: File;
 }
 
 export interface ProcessMessageRequest {

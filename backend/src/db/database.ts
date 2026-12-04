@@ -1,7 +1,7 @@
 import sqlite3 from 'sqlite3';
 import { open, Database } from 'sqlite';
 import { randomUUID } from 'crypto';
-import { join } from 'path';
+import { dirname, join, resolve } from 'path';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
 import type {
   RawMessage,
@@ -13,8 +13,11 @@ import type {
   AreaTag
 } from '../contracts';
 
-const DB_DIR = join(process.cwd(), 'data');
-const DB_PATH = join(DB_DIR, 'reliefops.db');
+const configuredDatabasePath = process.env.DATABASE_PATH?.trim();
+const DB_PATH = configuredDatabasePath
+  ? resolve(process.cwd(), configuredDatabasePath)
+  : join(process.cwd(), 'data', 'reliefops.db');
+const DB_DIR = dirname(DB_PATH);
 const SCHEMA_PATHS = [
   join(__dirname, 'schema.sql'),
   join(process.cwd(), 'src', 'db', 'schema.sql'),
@@ -55,6 +58,7 @@ export async function closeDatabase(): Promise<void> {
 export async function createOperation(id: string, messageFilePath?: string): Promise<void> {
   const database = await getDatabase();
   const now = new Date().toISOString();
+  await database.run(`UPDATE operations SET status = 'completed', updated_at = ? WHERE status = 'active'`, now);
   await database.run(`
     INSERT INTO operations (id, created_at, updated_at, message_file_path)
     VALUES (?, ?, ?, ?)
@@ -250,16 +254,24 @@ export async function getModelCalls(operationId: string): Promise<ModelCallTrace
 
 export async function savePlan(operationId: string, plan: OperationalPlan): Promise<void> {
   const database = await getDatabase();
-  const existing = await database.get(`
-    SELECT MAX(version) as maxVersion FROM plans WHERE operation_id = ?
-  `, operationId) as { maxVersion: number } | null;
+  await database.exec('BEGIN IMMEDIATE TRANSACTION;');
+  try {
+    const existing = await database.get(`
+      SELECT MAX(version) as maxVersion FROM plans WHERE operation_id = ?
+    `, operationId) as { maxVersion: number } | null;
 
-  const version = (existing?.maxVersion || 0) + 1;
+    const version = (existing?.maxVersion || 0) + 1;
 
-  await database.run(`
-    INSERT INTO plans (id, operation_id, version, shelter_plan, food_plan, transport_plan, medical_plan, budget_plan, shifts_plan, trace_summary)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `, plan.id, operationId, version, JSON.stringify(plan.shelter), JSON.stringify(plan.food), JSON.stringify(plan.transport), JSON.stringify(plan.medical), JSON.stringify(plan.budget), JSON.stringify(plan.shifts), JSON.stringify(plan.trace));
+    await database.run(`
+      INSERT INTO plans (id, operation_id, version, shelter_plan, food_plan, transport_plan, medical_plan, budget_plan, shifts_plan, trace_summary)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, plan.id, operationId, version, JSON.stringify(plan.shelter), JSON.stringify(plan.food), JSON.stringify(plan.transport), JSON.stringify(plan.medical), JSON.stringify(plan.budget), JSON.stringify(plan.shifts), JSON.stringify(plan.trace));
+    await database.run('UPDATE operations SET updated_at = ? WHERE id = ?', plan.updatedAt, operationId);
+    await database.exec('COMMIT;');
+  } catch (error) {
+    await database.exec('ROLLBACK;').catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function getLatestPlan(operationId: string): Promise<OperationalPlan | null> {

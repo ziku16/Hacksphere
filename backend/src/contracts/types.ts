@@ -332,7 +332,12 @@ export interface RejectedMessage {
 // ============================================
 
 export interface RunOperationsRequest {
-  messageFilePath: string;
+  /** Normalized metadata for the multipart `file` field. */
+  file: {
+    name: string;
+    type: string;
+    size: number;
+  };
 }
 
 export interface RunOperationsResponse {

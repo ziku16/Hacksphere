@@ -12,7 +12,11 @@ import type {
 } from "./types";
 
 export const operationsApi = {
-  runOperations: (body: RunOperationsRequest) => apiRequest<RunOperationsResponse>("/api/operations/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  runOperations: (body: RunOperationsRequest) => {
+    const formData = new FormData();
+    formData.append("file", body.file, body.file.name);
+    return apiRequest<RunOperationsResponse>("/api/operations/run", { method: "POST", body: formData });
+  },
   processMessage: (body: ProcessMessageRequest) => apiRequest<ProcessMessageResponse>("/api/operations/messages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   getCurrentPlan: () => apiRequest<CurrentPlanResponse>("/api/operations/current"),
   getTrace: () => apiRequest<TraceResponse>("/api/operations/trace"),
