@@ -3,16 +3,16 @@
 @tailwind utilities;
 
 :root {
-  --navy-950: #061321;
-  --navy-900: #0b1f33;
-  --ink: #102236;
-  --muted: #6b7c8f;
-  --line: #e4eaf0;
-  --mist: #f4f7fa;
-  --blue: #1769c2;
-  --green: #21825b;
-  --amber: #b56c0a;
-  --red: #b93838;
+  --navy-950: #080d12;
+  --navy-900: #0d141b;
+  --ink: #e8eef3;
+  --muted: #8a99a8;
+  --line: #293744;
+  --mist: #0f171f;
+  --blue: #67b6e5;
+  --green: #51b98b;
+  --amber: #f0a63a;
+  --red: #f07777;
 }
 
 * { box-sizing: border-box; }
@@ -39,6 +39,9 @@ button { cursor: pointer; }
 }
 
 .live-dot { animation: pulse-soft 2.2s ease-in-out infinite; }
+
+summary::-webkit-details-marker { display: none; }
+input::placeholder, textarea::placeholder { color: #6f7e8c; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }

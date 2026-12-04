@@ -1,5 +1,24 @@
 node_modules
 .next
+*.tsbuildinfo
 out
 .DS_Store
 npm-debug.log*
+
+# Environment files
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+
+# Local databases
+*.db
+*.db-shm
+*.db-wal
+
+# Build output
+/backend/dist/
