@@ -22,7 +22,13 @@ export class AIProvider {
     this.model = process.env.GOOGLE_MODEL || 'gemini-3.8-flash';
     this.useMock = !this.apiKey;
     this.mockProvider = new MockAIProvider();
-    this.client = this.apiKey ? new GoogleGenAI({ apiKey: this.apiKey }) : null;
+    this.client = this.apiKey ? new GoogleGenAI({
+      apiKey: this.apiKey,
+      httpOptions: {
+        timeout: 30_000,
+        retryOptions: { attempts: 1 },
+      },
+    }) : null;
     if (this.useMock) console.warn('GOOGLE_API_KEY not set, using the explicit mock-model provider for testing');
   }
 
