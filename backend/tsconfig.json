@@ -17,8 +17,10 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["src/*"],
-      "@contracts/*": ["../contracts/*"]
-    }
+      "@contracts/*": ["src/contracts/*"]
+    },
+    "allowSyntheticDefaultImports": true,
+    "moduleDetection": "force"
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "**/*.test.ts"]

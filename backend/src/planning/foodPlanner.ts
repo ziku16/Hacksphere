@@ -1,4 +1,5 @@
-import type { FoodPlan, DeliverySchedule, ExtractedFact } from '@contracts/types';
+import type { FoodPlan, DeliverySchedule, ExtractedFact } from '../contracts';
+import { dateForDay, getOperationWindow } from './dateUtils';
 
 /**
  * Food Planning Module
@@ -12,28 +13,17 @@ export function planFood(facts: ExtractedFact[], shelterFamilies: number): FoodP
   // Family count: use higher count from shelter planning
   const familyCount = shelterFamilies;
 
-  // Ration: 3 kg per family per day (NGO Director rule)
-  const rationKgPerFamilyPerDay = 3;
-  const days = 5;
+  const rationKgPerFamilyPerDay = getRationKgPerFamilyPerDay(rationFacts);
+  const { startDate, days } = getOperationWindow(facts);
   const totalRationKg = familyCount * rationKgPerFamilyPerDay * days;
   const dailyRequirementKg = familyCount * rationKgPerFamilyPerDay;
 
   // Supplier price: use latest non-stale price
-  let pricePerKg = 260; // default from sample
-  let supplierName = 'Ration supplier';
+  let pricePerKg = 0;
+  let supplierName = '';
   let supplierPriceDate = '';
 
-  for (const fact of priceFacts) {
-    const data = fact.data as Record<string, any>;
-    if (data.pricePerKg) {
-      pricePerKg = data.pricePerKg;
-      supplierPriceDate = fact.date;
-      supplierName = fact.source;
-    }
-  }
-
-  // Also check ration_facts for price info
-  for (const fact of rationFacts) {
+  for (const fact of [...priceFacts, ...rationFacts]) {
     const data = fact.data as Record<string, any>;
     if (data.pricePerKg) {
       pricePerKg = data.pricePerKg;
@@ -46,36 +36,25 @@ export function planFood(facts: ExtractedFact[], shelterFamilies: number): FoodP
 
   // Delivery schedule: distribute over 5 days
   const deliverySchedule: DeliverySchedule[] = [];
-  const operationStartDate = getOperationStartDate(dateFacts);
-
   for (let day = 1; day <= days; day++) {
-    const date = new Date(operationStartDate);
-    date.setDate(date.getDate() + day - 1);
     const dayRationKg = dailyRequirementKg;
-
-    // Calculate vehicle trips needed (will be refined by transport planner)
-    // Truck: 1000kg, Pickup: 600kg, Van: 300kg
-    const truckTrips = Math.ceil(dayRationKg / 1000);
-    const pickupTrips = 0;
-    const vanTrips = 0;
 
     deliverySchedule.push({
       day,
-      date: date.toISOString().split('T')[0],
+      date: dateForDay(startDate, day - 1),
       rationKg: dayRationKg,
-      truckTrips,
-      pickupTrips,
-      vanTrips,
+      truckTrips: 0,
+      pickupTrips: 0,
+      vanTrips: 0,
     });
   }
 
-  const constraints: string[] = [
-    `Family ration: ${rationKgPerFamilyPerDay} kg/day (NGO Director)`,
-    `Supplier price: Rs ${pricePerKg}/kg from ${supplierName} (${supplierPriceDate})`,
-    `Total ration needed: ${totalRationKg} kg for ${familyCount} families over ${days} days`,
-    'Where family counts disagree, higher count used (NGO Director)',
-    'Money must not move between donor funds (NGO Director)',
-  ];
+  const constraints: string[] = [];
+  if (rationKgPerFamilyPerDay > 0) constraints.push(`Family ration: ${rationKgPerFamilyPerDay} kg/day`);
+  else constraints.push('Ration rate unavailable');
+  if (pricePerKg > 0) constraints.push(`Supplier price: Rs ${pricePerKg}/kg from ${supplierName} (${supplierPriceDate})`);
+  else constraints.push('Supplier price unavailable');
+  constraints.push(`Total ration needed: ${totalRationKg} kg for ${familyCount} families over ${days} days`);
 
   // Check budget constraints
   const foodBudget = getFoodBudget(facts);
@@ -98,25 +77,24 @@ export function planFood(facts: ExtractedFact[], shelterFamilies: number): FoodP
   };
 }
 
-function getOperationStartDate(dateFacts: ExtractedFact[]): string {
-  for (const fact of dateFacts) {
+function getRationKgPerFamilyPerDay(rationFacts: ExtractedFact[]): number {
+  for (const fact of rationFacts) {
     const data = fact.data as Record<string, any>;
-    if (data.startDate) {
-      return data.startDate;
-    }
+    const value = Number(data.kgPerFamilyPerDay ?? data.rationKgPerFamilyPerDay);
+    if (Number.isFinite(value) && value >= 0) return value;
   }
-  return '2026-11-20'; // Default from sample
+  return 0;
 }
 
 function getFoodBudget(facts: ExtractedFact[]): number {
   const budgetFacts = facts.filter(f => f.type === 'budget_info' && !f.isStale && !f.isConflicting);
   for (const fact of budgetFacts) {
     const data = fact.data as Record<string, any>;
-    if (data.purpose === 'food' && data.amount) {
-      return data.amount;
+    if (data.purpose === 'food' && (data.amount || data.totalAmount)) {
+      return data.amount || data.totalAmount;
     }
-    if (data.purpose === 'food_only' && data.amount) {
-      return data.amount;
+    if (data.purpose === 'food_only' && (data.amount || data.totalAmount)) {
+      return data.amount || data.totalAmount;
     }
   }
   return 0;
