@@ -14,15 +14,16 @@ paths:
       requestBody:
         required: true
         content:
-          application/json:
+          multipart/form-data:
             schema:
               type: object
               required:
-                - messageFilePath
+                - file
               properties:
-                messageFilePath:
+                file:
                   type: string
-                  description: Path to the text file containing messages
+                  format: binary
+                  description: UTF-8 TXT file containing relief messages
       responses:
         '200':
           description: Successful initial plan
@@ -969,10 +970,11 @@ components:
     RunOperationsRequest:
       type: object
       required:
-        - messageFilePath
+        - file
       properties:
-        messageFilePath:
+        file:
           type: string
+          format: binary
 
     RunOperationsResponse:
       type: object

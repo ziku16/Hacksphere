@@ -331,7 +331,8 @@ export interface RejectedMessage {
 // ============================================
 
 export interface RunOperationsRequest {
-  messageFilePath: string;
+  /** Browser upload represented on the wire as multipart/form-data field `file`. */
+  file: File;
 }
 
 export interface RunOperationsResponse {
@@ -397,93 +398,5 @@ export interface ExportResponse {
   message: string;
 }
 
-// ============================================
-// Zod Schemas for Validation
-// ============================================
-
-import { z } from 'zod';
-
-export const RawMessageSchema = z.object({
-  id: z.string(),
-  source: z.string(),
-  date: z.string(),
-  content: z.string(),
-  language: z.enum(['english', 'roman_urdu', 'mixed']),
-  receivedAt: z.string(),
-});
-
-export const ExtractedFactSchema = z.object({
-  id: z.string(),
-  type: z.enum([
-    'camp_info',
-    'family_count',
-    'ration_info',
-    'supplier_price',
-    'transport_info',
-    'road_status',
-    'medical_info',
-    'budget_info',
-    'volunteer_info',
-    'operation_dates',
-    'constraint',
-    'irrelevant',
-  ]),
-  source: z.string(),
-  date: z.string(),
-  confidence: z.number().min(0).max(1),
-  data: z.record(z.unknown()),
-  rawText: z.string(),
-  replacesFactId: z.string().optional(),
-  isStale: z.boolean(),
-  isConflicting: z.boolean(),
-  conflictReason: z.string().optional(),
-});
-
-export const ModelCallTraceSchema = z.object({
-  callNumber: z.number(),
-  modelName: z.string(),
-  areaTag: z.enum(['reading', 'shelter', 'food', 'transport', 'medical', 'budget', 'shifts']),
-  input: z.string(),
-  output: z.string(),
-  inputTokens: z.number(),
-  outputTokens: z.number(),
-  totalTokens: z.number(),
-  status: z.enum(['success', 'error', 'timeout']),
-  durationMs: z.number(),
-  timestamp: z.string(),
-  errorMessage: z.string().optional(),
-});
-
-export const TraceSummarySchema = z.object({
-  calls: z.array(ModelCallTraceSchema),
-  totalInputTokens: z.number(),
-  totalOutputTokens: z.number(),
-  totalTokens: z.number(),
-  byArea: z.record(
-    z.enum(['reading', 'shelter', 'food', 'transport', 'medical', 'budget', 'shifts']),
-    z.object({ calls: z.number(), tokens: z.number() })
-  ),
-});
-
-export const AreaTagSchema = z.enum(['reading', 'shelter', 'food', 'transport', 'medical', 'budget', 'shifts']);
-
-// API Schemas
-export const RunOperationsRequestSchema = z.object({
-  messageFilePath: z.string(),
-});
-
-export const ProcessMessageRequestSchema = z.object({
-  message: z.object({
-    source: z.string(),
-    date: z.string(),
-    content: z.string(),
-  }),
-});
-
-export type RunOperationsRequest = z.infer<typeof RunOperationsRequestSchema>;
-export type ProcessMessageRequest = z.infer<typeof ProcessMessageRequestSchema>;
-export type RawMessage = z.infer<typeof RawMessageSchema>;
-export type ExtractedFact = z.infer<typeof ExtractedFactSchema>;
-export type ModelCallTrace = z.infer<typeof ModelCallTraceSchema>;
-export type TraceSummary = z.infer<typeof TraceSummarySchema>;
-export type AreaTag = z.infer<typeof AreaTagSchema>;
+// Runtime Zod validation lives in backend/src/contracts/schemas.ts so this
+// shared browser contract remains type-only and dependency-free.

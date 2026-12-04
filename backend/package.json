@@ -11,6 +11,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@fastify/multipart": "^8.3.1",
     "@google/genai": "^3.7.0",
     "better-sqlite3": "^9.6.0",
     "dotenv": "^16.4.5",
