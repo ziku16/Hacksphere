@@ -197,7 +197,7 @@ export interface MedicalPlan {
 
 export interface DoctorAvailability {
   name: string;
-  availableUntil: string; // e.g., "18:00"
+  availableUntil: string;
   camps: string[];
   specialties: string[];
 }
@@ -331,8 +331,7 @@ export interface RejectedMessage {
 // ============================================
 
 export interface RunOperationsRequest {
-  /** Browser upload represented on the wire as multipart/form-data field `file`. */
-  file: File;
+  messageFilePath: string;
 }
 
 export interface RunOperationsResponse {
@@ -398,5 +397,8 @@ export interface ExportResponse {
   message: string;
 }
 
-// Runtime Zod validation lives in backend/src/contracts/schemas.ts so this
-// shared browser contract remains type-only and dependency-free.
+export interface ErrorResponse {
+  success: false;
+  error: string;
+  message: string;
+}
