@@ -7,9 +7,13 @@ import { MockAIProvider } from './mockProvider';
  * Google Gemini provider.
  *
  * The mock provider is intentionally explicit in traces (`mock-model`) and is
- * only selected when GOOGLE_API_KEY is absent or still a placeholder.
+ * selected when GOOGLE_API_KEY is absent, still a placeholder, or Gemini is
+ * temporarily unavailable.
  */
 export class AIProvider {
+  private static readonly MOCK_FALLBACK_COOLDOWN_MS = 60_000;
+  private static mockFallbackUntil = 0;
+
   private readonly apiKey: string | null;
   private readonly model: string;
   private readonly useMock: boolean;
@@ -20,7 +24,7 @@ export class AIProvider {
     const apiKey = process.env.GOOGLE_API_KEY?.trim();
     this.apiKey = apiKey && apiKey !== 'your_api_key_here' ? apiKey : null;
     this.model = process.env.GOOGLE_MODEL || 'gemini-3.8-flash';
-    this.useMock = !this.apiKey;
+    this.useMock = !this.apiKey || Date.now() < AIProvider.mockFallbackUntil;
     this.mockProvider = new MockAIProvider();
     this.client = this.apiKey ? new GoogleGenAI({
       apiKey: this.apiKey,
@@ -33,7 +37,9 @@ export class AIProvider {
   }
 
   async generate(area: AreaTag, prompt: string, operationId: string): Promise<{ output: string; usage: { inputTokens: number; outputTokens: number } }> {
-    if (this.useMock) return this.mockProvider.generate(area, prompt, operationId);
+    if (this.useMock || Date.now() < AIProvider.mockFallbackUntil) {
+      return this.mockProvider.generate(area, prompt, operationId);
+    }
 
     const start = Date.now();
     try {
@@ -87,6 +93,17 @@ export class AIProvider {
         timestamp: new Date().toISOString(),
         errorMessage,
       });
+
+      // Gemini can temporarily reject requests with 503/UNAVAILABLE during
+      // demand spikes. Do not retry repeatedly or fabricate provider usage.
+      // Record the failed real call above, then use the explicit mock provider
+      // with zero token usage so the demo can still produce a plan.
+      if (isGeminiUnavailable(error)) {
+        AIProvider.mockFallbackUntil = Date.now() + AIProvider.MOCK_FALLBACK_COOLDOWN_MS;
+        console.warn('Gemini is temporarily unavailable; using explicit mock-model fallback for this operation');
+        return this.mockProvider.generate(area, prompt, operationId);
+      }
+
       throw error;
     }
   }
@@ -95,4 +112,20 @@ export class AIProvider {
     await insertModelCall(operationId, trace);
   }
 
+}
+
+function isGeminiUnavailable(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+
+  const candidate = error as { code?: unknown; status?: unknown; message?: unknown };
+  const code = candidate.code;
+  const status = candidate.status;
+  const message = typeof candidate.message === 'string' ? candidate.message : '';
+
+  return code === 503
+    || status === 503
+    || status === 'UNAVAILABLE'
+    || /(?:"|')?code(?:"|')?\s*:\s*503/i.test(message)
+    || /(?:"|')?status(?:"|')?\s*:\s*(?:"|')?UNAVAILABLE/i.test(message)
+    || /\b503\b.*\b(?:unavailable|high demand)\b|\b(?:unavailable|high demand)\b.*\b503\b/i.test(message);
 }

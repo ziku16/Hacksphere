@@ -61,4 +61,31 @@ describe('Google Gemini provider tracing', () => {
     const trace = await buildTraceSummary(operationId);
     expect(trace.calls[0]).toMatchObject({ status: 'error', inputTokens: 0, outputTokens: 0, totalTokens: 0 });
   });
+
+  it('falls back explicitly to mock-model on a temporary Gemini 503', async () => {
+    process.env[apiKeyEnv] = 'test-key';
+    process.env[modelEnv] = 'test-model';
+    const operationId = randomUUID();
+    await createOperation(operationId);
+
+    const provider = new AIProvider();
+    const client = (provider as unknown as { client: { models: { generateContent: (input: unknown) => Promise<unknown> } } }).client;
+    let providerAttempts = 0;
+    client.models.generateContent = async () => {
+      providerAttempts += 1;
+      const error = new Error('{"error":{"code":503,"status":"UNAVAILABLE"}}') as Error & { code: number };
+      error.code = 503;
+      throw error;
+    };
+
+    const result = await provider.generate('reading', 'temporary outage prompt', operationId);
+    const trace = await buildTraceSummary(operationId);
+    expect(result.usage).toEqual({ inputTokens: 0, outputTokens: 0 });
+    expect(trace.calls).toHaveLength(2);
+    expect(trace.calls[0]).toMatchObject({ modelName: 'test-model', status: 'error', totalTokens: 0 });
+    expect(trace.calls[1]).toMatchObject({ modelName: 'mock-model', status: 'success', totalTokens: 0 });
+
+    await provider.generate('reading', 'second prompt during outage', operationId);
+    expect(providerAttempts).toBe(1);
+  });
 });
