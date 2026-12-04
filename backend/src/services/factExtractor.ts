@@ -1,6 +1,5 @@
-import type { RawMessage, ExtractedFact, AreaTag } from '@contracts/types';
+import type { RawMessage, ExtractedFact, AreaTag } from '../contracts';
 import { AIProvider } from '../ai/provider';
-import { v4 as uuidv4 } from 'crypto';
 
 const FACT_EXTRACTION_PROMPT = `You are an AI assistant extracting structured facts from flood relief messages in English and Roman Urdu.
 
@@ -10,6 +9,8 @@ Extract facts from the message below. Each fact must have:
 - data: structured key-value pairs
 - rawText: the exact text segment this fact comes from
 
+Source: {source}
+Date: {date}
 Message:
 ---
 {message}
@@ -24,9 +25,7 @@ Examples:
 - "Ration ka naya rate Rs 260 per kg hai" -> supplier_price with data: {pricePerKg: 260, currency: "PKR"}
 - "Dhok Bridge ke baad wali sarak band hai" -> road_status with data: {location: "Dhok Bridge", status: "closed", reason: "flooding"}
 - "Dr Sana can be at the camps only until 6 pm" -> medical_info with data: {doctor: "Dr Sana", availableUntil: "18:00"}
-- "Can we film inside the School camp tomorrow" -> irrelevant with data: {reason: "media request not operational"}
-
-Message: {message}`;
+- "Can we film inside the School camp tomorrow" -> irrelevant with data: {reason: "media request not operational"}`;
 
 export class FactExtractor {
   private ai: AIProvider;
@@ -36,8 +35,11 @@ export class FactExtractor {
   }
 
   async extractFacts(message: RawMessage, operationId: string): Promise<ExtractedFact[]> {
-    const prompt = FACT_EXTRACTION_PROMPT.replace('{message}', message.content);
-    const { output, usage } = await this.ai.generate('reading', prompt, operationId);
+    const prompt = FACT_EXTRACTION_PROMPT
+      .replace('{source}', message.source)
+      .replace('{date}', message.date)
+      .replace('{message}', message.content);
+    const { output } = await this.ai.generate('reading', prompt, operationId);
 
     try {
       const parsed = JSON.parse(output);
@@ -45,6 +47,7 @@ export class FactExtractor {
 
       return parsed.map((fact: any, index: number) => ({
         id: `${message.id}-fact-${index}`,
+        messageId: message.id,
         type: fact.type,
         source: message.source,
         date: message.date,

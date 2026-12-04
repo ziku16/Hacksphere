@@ -1,65 +1,92 @@
-import { Anthropic } from '@anthropic-ai/sdk';
-import type { AreaTag, ModelCallTrace } from '@contracts/types';
-import { insertModelCall, getDatabase } from '../db/database';
+import { GoogleGenAI } from '@google/genai';
+import type { AreaTag, ModelCallTrace } from '../contracts';
+import { getNextModelCallNumber, insertModelCall } from '../db/database';
+import { MockAIProvider } from './mockProvider';
 
 /**
- * Simple AI provider abstraction.
- * Uses Anthropic Claude model if ANTHROPIC_API_KEY is set.
- * Records each model call in the database for tracing.
+ * Google Gemini provider.
+ *
+ * The mock provider is intentionally explicit in traces (`mock-model`) and is
+ * only selected when GOOGLE_API_KEY is absent or still a placeholder.
  */
 export class AIProvider {
-  private client: Anthropic;
-  private model: string;
+  private readonly apiKey: string | null;
+  private readonly model: string;
+  private readonly useMock: boolean;
+  private readonly mockProvider: MockAIProvider;
+  private readonly client: GoogleGenAI | null;
 
   constructor() {
-    const apiKey = process.env.ANTHROPIC_API_KEY;
-    if (!apiKey) {
-      throw new Error('ANTHROPIC_API_KEY environment variable is required');
-    }
-    this.client = new Anthropic({ apiKey });
-    this.model = process.env.ANTHROPIC_MODEL || 'claude-3-5-sonnet-20240620';
+    const apiKey = process.env.GOOGLE_API_KEY?.trim();
+    this.apiKey = apiKey && apiKey !== 'your_api_key_here' ? apiKey : null;
+    this.model = process.env.GOOGLE_MODEL || 'gemini-3.8-flash';
+    this.useMock = !this.apiKey;
+    this.mockProvider = new MockAIProvider();
+    this.client = this.apiKey ? new GoogleGenAI({ apiKey: this.apiKey }) : null;
+    if (this.useMock) console.warn('GOOGLE_API_KEY not set, using the explicit mock-model provider for testing');
   }
 
-  /**
-   * Generate a completion for the given area.
-   * Returns output string and token usage.
-   */
   async generate(area: AreaTag, prompt: string, operationId: string): Promise<{ output: string; usage: { inputTokens: number; outputTokens: number } }> {
+    if (this.useMock) return this.mockProvider.generate(area, prompt, operationId);
+
     const start = Date.now();
-    // Anthropic messages API
-    const response = await this.client.completions.create({
-      model: this.model,
-      max_tokens: 1024,
-      temperature: 0,
-      prompt,
-    });
-    const output = response.completion.trim();
-    const usage = {
-      inputTokens: response.usage?.input_tokens ?? 0,
-      outputTokens: response.usage?.output_tokens ?? 0,
-    };
-    const totalTokens = usage.inputTokens + usage.outputTokens;
-    const callNumber = this.getNextCallNumber(operationId);
-    const trace: ModelCallTrace = {
-      callNumber,
-      modelName: this.model,
-      areaTag: area,
-      input: prompt,
-      output,
-      inputTokens: usage.inputTokens,
-      outputTokens: usage.outputTokens,
-      totalTokens,
-      status: 'success',
-      durationMs: Date.now() - start,
-      timestamp: new Date().toISOString(),
-    };
-    insertModelCall(operationId, trace);
-    return { output, usage };
+    try {
+      const response = await this.client!.models.generateContent({
+        model: this.model,
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          temperature: 0,
+          responseMimeType: 'application/json',
+        },
+      });
+
+      const usage = response.usageMetadata;
+      if (!usage || usage.promptTokenCount == null || usage.candidatesTokenCount == null || usage.totalTokenCount == null) {
+        throw new Error('Gemini response omitted provider token usage metadata');
+      }
+
+      const output = response.text;
+      if (!output) throw new Error('Gemini response contained no text output');
+
+      const inputTokens = usage.promptTokenCount;
+      const outputTokens = usage.candidatesTokenCount;
+      const totalTokens = usage.totalTokenCount;
+      await this.recordTrace(operationId, {
+        callNumber: await getNextModelCallNumber(operationId),
+        modelName: response.modelVersion || this.model,
+        areaTag: area,
+        input: prompt,
+        output,
+        inputTokens,
+        outputTokens,
+        totalTokens,
+        status: 'success',
+        durationMs: Date.now() - start,
+        timestamp: new Date().toISOString(),
+      });
+      return { output, usage: { inputTokens, outputTokens } };
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Unknown Gemini error';
+      await this.recordTrace(operationId, {
+        callNumber: await getNextModelCallNumber(operationId),
+        modelName: this.model,
+        areaTag: area,
+        input: prompt,
+        output: '',
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        status: 'error',
+        durationMs: Date.now() - start,
+        timestamp: new Date().toISOString(),
+        errorMessage,
+      });
+      throw error;
+    }
   }
 
-  private getNextCallNumber(operationId: string): number {
-    const db = getDatabase();
-    const row = db.prepare(`SELECT MAX(call_number) as maxCall FROM model_calls WHERE operation_id = ?`).get(operationId) as { maxCall: number | null };
-    return (row?.maxCall ?? 0) + 1;
+  private async recordTrace(operationId: string, trace: ModelCallTrace): Promise<void> {
+    await insertModelCall(operationId, trace);
   }
+
 }
