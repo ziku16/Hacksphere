@@ -22,3 +22,7 @@ npm-debug.log*
 
 # Build output
 /backend/dist/
+
+# Additional build output
+**/dist/
+*.tsbuildinfo

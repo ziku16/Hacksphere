@@ -1,4 +1,8 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import { randomUUID } from 'crypto';
+import { unlink, writeFile } from 'fs/promises';
+import { join } from 'path';
+import { tmpdir } from 'os';
 import {
   RunOperationsResponse,
   ProcessMessageResponse,
@@ -15,41 +19,98 @@ import {
 } from '../contracts';
 import { createNewOperation, ReliefOpsOrchestrator } from '../services/orchestrator.js';
 import { getLatestPlan, getLatestOperation, buildTraceSummary, getRejectedMessages } from '../db/database.js';
-import { RunOperationsRequestSchema, ProcessMessageRequestSchema } from '../contracts/schemas.js';
+import { ProcessMessageRequestSchema } from '../contracts/schemas.js';
 
 export async function operationsRoutes(app: FastifyInstance) {
-  // POST /api/operations/run - Initial planning from text file
+  // POST /api/operations/run - Initial planning from a browser-uploaded TXT file
   app.post('/api/operations/run', async (request: FastifyRequest, reply: FastifyReply) => {
+    let temporaryFilePath: string | undefined;
     try {
-      const parsedRequest = RunOperationsRequestSchema.safeParse(request.body);
-      if (!parsedRequest.success) {
+      const requestContentType = request.headers['content-type']?.toLowerCase() || '';
+      if (!requestContentType.startsWith('multipart/form-data')) {
         return reply.status(400).send({
           success: false,
-          error: JSON.stringify(parsedRequest.error.flatten()),
-          message: 'Invalid run request',
+          error: 'The run endpoint accepts a multipart/form-data upload with a file field.',
+          message: 'TXT file upload required',
         } satisfies ErrorResponse);
       }
-      const { messageFilePath } = parsedRequest.data;
-      const operationId = await createNewOperation(messageFilePath);
+
+      const upload = await request.file();
+      if (!upload || upload.fieldname !== 'file') {
+        return reply.status(400).send({
+          success: false,
+          error: 'Expected a multipart field named file.',
+          message: 'TXT file is required',
+        } satisfies ErrorResponse);
+      }
+
+      const filename = upload.filename || '';
+      const fileContentType = upload.mimetype.toLowerCase();
+      if (!/\.txt$/i.test(filename)) {
+        upload.file.resume();
+        return reply.status(415).send({
+          success: false,
+          error: 'Only .txt files are accepted.',
+          message: 'Unsupported file type',
+        } satisfies ErrorResponse);
+      }
+      if (fileContentType && !['text/plain', 'application/octet-stream'].includes(fileContentType)) {
+        upload.file.resume();
+        return reply.status(415).send({
+          success: false,
+          error: 'The uploaded file must have a text/plain content type.',
+          message: 'Unsupported file type',
+        } satisfies ErrorResponse);
+      }
+
+      const content = await upload.toBuffer();
+      if (upload.file.truncated) {
+        return reply.status(413).send({
+          success: false,
+          error: 'The uploaded file exceeds the 5 MiB limit.',
+          message: 'File too large',
+        } satisfies ErrorResponse);
+      }
+      if (content.length === 0) {
+        return reply.status(400).send({
+          success: false,
+          error: 'The uploaded TXT file is empty.',
+          message: 'Empty file',
+        } satisfies ErrorResponse);
+      }
+
+      temporaryFilePath = join(tmpdir(), `reliefops-upload-${randomUUID()}.txt`);
+      await writeFile(temporaryFilePath, content, { flag: 'wx', mode: 0o600 });
+
+      const operationId = await createNewOperation(filename);
       const orchestrator = new ReliefOpsOrchestrator(operationId);
-      const { plan, trace } = await orchestrator.runInitialPlan(messageFilePath);
+      const { plan, trace } = await orchestrator.runInitialPlan(temporaryFilePath);
 
       const response: RunOperationsResponse = {
         success: true,
         planId: plan.id,
         plan,
         trace,
-        message: `Initial plan created from ${messageFilePath}`,
+        message: `Initial plan created from ${filename}`,
       };
 
       return reply.send(response);
     } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'FST_REQ_FILE_TOO_LARGE') {
+        return reply.status(413).send({
+          success: false,
+          error: 'The uploaded file exceeds the 5 MiB limit.',
+          message: 'File too large',
+        } satisfies ErrorResponse);
+      }
       const errorResponse: ErrorResponse = {
         success: false,
         error: error instanceof Error ? error.message : 'Unknown error',
         message: 'Failed to run initial planning',
       };
       return reply.status(500).send(errorResponse);
+    } finally {
+      if (temporaryFilePath) await unlink(temporaryFilePath).catch(() => undefined);
     }
   });
 

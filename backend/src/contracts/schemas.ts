@@ -5,7 +5,6 @@ import type {
   ModelCallTrace,
   TraceSummary,
   AreaTag,
-  RunOperationsRequest,
   ProcessMessageRequest,
 } from './types';
 
@@ -77,7 +76,11 @@ export const AreaTagSchema = z.enum(['reading', 'shelter', 'food', 'transport', 
 
 // API Schemas
 export const RunOperationsRequestSchema = z.object({
-  messageFilePath: z.string().min(1),
+  file: z.object({
+    name: z.string().min(1),
+    type: z.string(),
+    size: z.number().int().nonnegative(),
+  }),
 });
 
 export const ProcessMessageRequestSchema = z.object({

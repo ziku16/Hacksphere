@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import multipart from '@fastify/multipart';
 import { operationsRoutes } from './routes/operations.js';
 import { closeDatabase } from './db/database.js';
 import dotenv from 'dotenv';
@@ -18,6 +19,8 @@ const app = Fastify({
   },
 });
 
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+
 // Allow the existing Next.js frontend (localhost:3000) to call the API on 3001.
 // Keep the origin configurable for deployed environments without adding a new dependency.
 app.addHook('onRequest', async (request, reply) => {
@@ -30,6 +33,14 @@ app.addHook('onRequest', async (request, reply) => {
 
 // Register routes
 async function registerRoutes() {
+  await app.register(multipart, {
+    limits: {
+      files: 1,
+      fields: 0,
+      parts: 1,
+      fileSize: MAX_UPLOAD_BYTES,
+    },
+  });
   await app.register(operationsRoutes);
 }
 
@@ -46,7 +57,7 @@ app.setErrorHandler((error, request, reply) => {
 // Graceful shutdown
 const shutdown = async () => {
   app.log.info('Shutting down...');
-  closeDatabase();
+  await closeDatabase();
   await app.close();
   process.exit(0);
 };
