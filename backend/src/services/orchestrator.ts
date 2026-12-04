@@ -1,4 +1,4 @@
-import type { RawMessage, ExtractedFact, OperationalPlan, AreaTag, ModelCallTrace, TraceSummary, RejectedMessage } from '@contracts/types';
+import type { RawMessage, ExtractedFact, OperationalPlan, AreaTag, ModelCallTrace, TraceSummary, RejectedMessage } from '../contracts';
 import { parseMessageFile } from './messageParser';
 import { FactExtractor } from './factExtractor';
 import { ConflictResolver } from './conflictResolver';
@@ -8,10 +8,8 @@ import { planTransport } from '../planning/transportPlanner';
 import { planMedical } from '../planning/medicalPlanner';
 import { planBudget } from '../planning/budgetPlanner';
 import { planShifts } from '../planning/shiftsPlanner';
-import { v4 as uuidv4 } from 'crypto';
 import {
   createOperation,
-  updateOperationTimestamp,
   insertMessage,
   insertFact,
   savePlan,
@@ -19,7 +17,16 @@ import {
   getLatestOperation,
   insertRejectedMessage,
   buildTraceSummary,
+  getMessages,
 } from '../db/database';
+
+function uuidv4(): string {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = Math.random() * 16 | 0;
+    const v = c === 'x' ? r : (r & 0x3 | 0x8);
+    return v.toString(16);
+  });
+}
 
 /**
  * Main Orchestrator - coordinates the entire planning pipeline
@@ -45,7 +52,7 @@ export class ReliefOpsOrchestrator {
 
     // Store messages
     for (const msg of messages) {
-      insertMessage(this.operationId, msg);
+      await insertMessage(this.operationId, msg);
     }
 
     // Extract facts from all messages (using AI for reading)
@@ -57,15 +64,16 @@ export class ReliefOpsOrchestrator {
 
     // Resolve conflicts
     const resolvedFacts = await this.conflictResolver.processFacts(allFacts);
+    await this.recordRejectedFacts(resolvedFacts, messages);
 
     // Generate plan
     const plan = await this.generatePlan(resolvedFacts, messages.map(m => m.id));
 
     // Save plan
-    savePlan(this.operationId, plan);
+    await savePlan(this.operationId, plan);
 
     // Build trace
-    const trace = buildTraceSummary(this.operationId);
+    const trace = await buildTraceSummary(this.operationId);
 
     return { plan, trace };
   }
@@ -75,6 +83,20 @@ export class ReliefOpsOrchestrator {
    */
   async processNewMessage(message: { source: string; date: string; content: string }): Promise<{ plan: OperationalPlan; trace: TraceSummary; updatedAreas: AreaTag[]; modelCallsUsed: number }> {
     const now = new Date().toISOString();
+    const callsBefore = (await buildTraceSummary(this.operationId)).calls.length;
+    const currentPlan = await getLatestPlan(this.operationId);
+    if (!currentPlan) throw new Error('No existing plan found');
+
+    const existingMessages = await getMessages(this.operationId);
+    const duplicate = existingMessages.find(existing =>
+      existing.source === message.source &&
+      existing.date === message.date &&
+      existing.content.trim() === message.content.trim(),
+    );
+    if (duplicate) {
+      const trace = await buildTraceSummary(this.operationId);
+      return { plan: currentPlan, trace, updatedAreas: [], modelCallsUsed: 0 };
+    }
 
     // Create raw message
     const rawMessage: RawMessage = {
@@ -86,7 +108,7 @@ export class ReliefOpsOrchestrator {
       receivedAt: now,
     };
 
-    insertMessage(this.operationId, rawMessage);
+    await insertMessage(this.operationId, rawMessage);
 
     // Extract facts
     const facts = await this.factExtractor.extractFacts(rawMessage, this.operationId);
@@ -95,58 +117,45 @@ export class ReliefOpsOrchestrator {
     const resolvedFacts = await this.conflictResolver.processFacts(facts);
 
     // Check for rejections
-    const rejectedFacts = resolvedFacts.filter(f => f.isConflicting || f.isStale);
-    for (const fact of rejectedFacts) {
-      const rejection: RejectedMessage = {
-        messageId: rawMessage.id,
-        source: rawMessage.source,
-        date: rawMessage.date,
-        content: rawMessage.content,
-        reason: fact.conflictReason || 'Conflicting or stale information',
-        rejectedAt: now,
-        modelCallId: `call-${this.getCurrentCallNumber()}`,
-      };
-      insertRejectedMessage(this.operationId, rejection);
-    }
+    await this.recordRejectedFacts(resolvedFacts, [rawMessage]);
 
     // Determine which areas need updating
-    const updatedAreas = this.determineUpdatedAreas(resolvedFacts);
-
-    // Get current plan
-    const currentPlan = getLatestPlan(this.operationId);
-    if (!currentPlan) {
-      throw new Error('No existing plan found');
-    }
-
-    // Re-run planning with all facts (simplified: re-run all for now)
+    const affectedAreas = this.determineUpdatedAreas(resolvedFacts.filter(f => !f.isConflicting && !f.isStale));
     const allFacts = await this.getAllFacts();
-    const newPlan = await this.generatePlan(allFacts, currentPlan.messageIds.concat(rawMessage.id));
+    const newPlan = await this.generatePlan(allFacts, currentPlan.messageIds.concat(rawMessage.id), currentPlan, affectedAreas);
 
     // Save updated plan
-    savePlan(this.operationId, newPlan);
+    await savePlan(this.operationId, newPlan);
 
     // Build trace
-    const trace = buildTraceSummary(this.operationId);
+    const trace = await buildTraceSummary(this.operationId);
 
     // Count model calls for this update
-    const modelCallsUsed = this.countRecentModelCalls();
+    const modelCallsUsed = Math.max(0, trace.calls.length - callsBefore);
+    if (modelCallsUsed > 5) throw new Error(`Incremental update exceeded five model calls: ${modelCallsUsed}`);
 
-    return { plan: newPlan, trace, updatedAreas, modelCallsUsed };
+    return { plan: newPlan, trace, updatedAreas: affectedAreas, modelCallsUsed };
   }
 
   /**
    * Generate complete operational plan from facts
    */
-  private async generatePlan(facts: ExtractedFact[], messageIds: string[]): Promise<OperationalPlan> {
+  private async generatePlan(
+    facts: ExtractedFact[],
+    messageIds: string[],
+    previousPlan?: OperationalPlan,
+    affectedAreas?: AreaTag[],
+  ): Promise<OperationalPlan> {
+    const areas = new Set<AreaTag>(affectedAreas || ['shelter', 'food', 'transport', 'medical', 'budget', 'shifts']);
     // Plan each area (deterministic - no AI calls)
-    const shelterPlan = planShelter(facts);
-    const foodPlan = planFood(facts, shelterPlan.familiesNeedingShelter);
-    const medicalPlan = planMedical(facts, shelterPlan.totalOccupancy);
-    const transportPlan = planTransport(facts, foodPlan, medicalPlan);
-    const budgetPlan = planBudget(facts, foodPlan.totalFoodCost, medicalPlan.totalMedicineCost, shelterPlan.totalBeddingCost, transportPlan.totalCost);
-    const shiftsPlan = planShifts(facts, shelterPlan.camps);
+    const shelterPlan = previousPlan && !areas.has('shelter') ? previousPlan.shelter : planShelter(facts);
+    const foodPlan = previousPlan && !areas.has('food') ? previousPlan.food : planFood(facts, shelterPlan.familiesNeedingShelter);
+    const medicalPlan = previousPlan && !areas.has('medical') ? previousPlan.medical : planMedical(facts, shelterPlan.totalOccupancy);
+    const transportPlan = previousPlan && !areas.has('transport') ? previousPlan.transport : planTransport(facts, foodPlan, medicalPlan, shelterPlan.camps.map(camp => camp.name));
+    const budgetPlan = previousPlan && !areas.has('budget') ? previousPlan.budget : planBudget(facts, foodPlan.totalFoodCost, medicalPlan.totalMedicineCost, shelterPlan.totalBeddingCost, transportPlan.totalCost);
+    const shiftsPlan = previousPlan && !areas.has('shifts') ? previousPlan.shifts : planShifts(facts, shelterPlan.camps);
 
-    const trace = buildTraceSummary(this.operationId);
+    const trace = await buildTraceSummary(this.operationId);
 
     // Collect rejected messages
     const rejectedMessages = await this.getRejectedMessages();
@@ -168,14 +177,30 @@ export class ReliefOpsOrchestrator {
   }
 
   private async getAllFacts(): Promise<ExtractedFact[]> {
-    const { getFactsByType } = await import('../db/database');
-    const grouped = getFactsByType(this.operationId);
-    return Object.values(grouped).flat();
+    const { getFactsByType } = await import('../db/database.js');
+    const grouped = await getFactsByType(this.operationId);
+    return Object.values(grouped).flat() as ExtractedFact[];
   }
 
   private async getRejectedMessages(): Promise<RejectedMessage[]> {
-    const { getRejectedMessages } = await import('../db/database');
+    const { getRejectedMessages } = await import('../db/database.js');
     return getRejectedMessages(this.operationId);
+  }
+
+  private async recordRejectedFacts(facts: ExtractedFact[], messages: RawMessage[]): Promise<void> {
+    const messagesById = new Map(messages.map(message => [message.id, message]));
+    for (const fact of facts.filter(item => item.isConflicting || item.isStale)) {
+      const message = messagesById.get(fact.messageId || '');
+      if (!message) continue;
+      await insertRejectedMessage(this.operationId, {
+        messageId: message.id,
+        source: message.source,
+        date: message.date,
+        content: message.content,
+        reason: fact.conflictReason || 'Conflicting or stale information',
+        rejectedAt: message.receivedAt,
+      });
+    }
   }
 
   private determineUpdatedAreas(facts: ExtractedFact[]): AreaTag[] {
@@ -184,13 +209,16 @@ export class ReliefOpsOrchestrator {
       switch (fact.type) {
         case 'camp_info':
         case 'family_count':
-        case 'budget_info':
           areas.add('shelter');
           break;
         case 'ration_info':
         case 'supplier_price':
+          areas.add('food');
+          break;
         case 'operation_dates':
           areas.add('food');
+          areas.add('medical');
+          areas.add('shifts');
           break;
         case 'transport_info':
         case 'road_status':
@@ -201,28 +229,25 @@ export class ReliefOpsOrchestrator {
           break;
         case 'budget_info':
           areas.add('budget');
+          areas.add('shelter');
+          areas.add('food');
+          areas.add('medical');
           break;
         case 'volunteer_info':
           areas.add('shifts');
           break;
       }
     }
+    return this.expandAreaDependencies(Array.from(areas));
+  }
+
+  private expandAreaDependencies(directAreas: AreaTag[]): AreaTag[] {
+    const areas = new Set(directAreas);
+    if (areas.has('shelter')) ['food', 'medical', 'transport', 'budget', 'shifts'].forEach(area => areas.add(area as AreaTag));
+    if (areas.has('food')) ['transport', 'budget'].forEach(area => areas.add(area as AreaTag));
+    if (areas.has('medical')) ['transport', 'budget', 'shifts'].forEach(area => areas.add(area as AreaTag));
+    if (areas.has('transport')) areas.add('budget');
     return Array.from(areas);
-  }
-
-  private getCurrentCallNumber(): number {
-    const { getDatabase } = require('../db/database');
-    const db = getDatabase();
-    const row = db.prepare(`SELECT MAX(call_number) as maxCall FROM model_calls WHERE operation_id = ?`).get(this.operationId) as { maxCall: number | null };
-    return (row?.maxCall ?? 0) + 1;
-  }
-
-  private countRecentModelCalls(): number {
-    const { getDatabase } = require('../db/database');
-    const db = getDatabase();
-    // Simplified: count all calls for this operation
-    const row = db.prepare(`SELECT COUNT(*) as count FROM model_calls WHERE operation_id = ?`).get(this.operationId) as { count: number };
-    return row?.count ?? 0;
   }
 
   private detectLanguage(text: string): 'english' | 'roman_urdu' | 'mixed' {
@@ -243,11 +268,18 @@ export class ReliefOpsOrchestrator {
  * Factory function to create or get existing operation
  */
 export async function getOrCreateOperation(messageFilePath?: string): Promise<string> {
-  const existing = getLatestOperation();
+  const existing = await getLatestOperation();
   if (existing) {
     return existing.id;
   }
   const id = uuidv4();
-  createOperation(id, messageFilePath);
+  await createOperation(id, messageFilePath);
+  return id;
+}
+
+/** Create a fresh operation for an explicit initial-plan run. */
+export async function createNewOperation(messageFilePath: string): Promise<string> {
+  const id = uuidv4();
+  await createOperation(id, messageFilePath);
   return id;
 }

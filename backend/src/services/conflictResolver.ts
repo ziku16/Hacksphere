@@ -1,6 +1,5 @@
-import type { ExtractedFact } from '@contracts/types';
-import { insertFact, markFactStale, markFactConflicting, getFactsByType, getDatabase } from '../db/database';
-import { v4 as uuidv4 } from 'crypto';
+import type { ExtractedFact } from '../contracts';
+import { insertFact, markFactStale, getFactsByType } from '../db/database';
 
 /**
  * Conflict Resolution Engine
@@ -25,8 +24,20 @@ export class ConflictResolver {
     const resolvedFacts: ExtractedFact[] = [];
 
     for (const fact of newFacts) {
-      // Skip irrelevant facts
+      const invalidReason = this.validateAgainstConstraints(fact);
+      if (invalidReason) {
+        fact.isConflicting = true;
+        fact.conflictReason = invalidReason;
+        await insertFact(this.operationId, fact);
+        resolvedFacts.push(fact);
+        continue;
+      }
+
+      // Preserve irrelevant facts for provenance and make their rejection explicit.
       if (fact.type === 'irrelevant') {
+        fact.isConflicting = true;
+        fact.conflictReason = 'Message does not contain an operational fact';
+        await insertFact(this.operationId, fact);
         resolvedFacts.push(fact);
         continue;
       }
@@ -36,14 +47,14 @@ export class ConflictResolver {
       resolvedFacts.push(resolved);
 
       // Store in database
-      insertFact(this.operationId, resolved);
+      await insertFact(this.operationId, resolved);
     }
 
     return resolvedFacts;
   }
 
   private async getExistingFactsOfType(type: string): Promise<ExtractedFact[]> {
-    const grouped = await import('../db/database').then(m => m.getFactsByType(this.operationId));
+    const grouped = await import('../db/database.js').then(m => m.getFactsByType(this.operationId));
     return grouped[type] || [];
   }
 
@@ -52,7 +63,7 @@ export class ConflictResolver {
     if (this.isExplicitReplacement(newFact)) {
       const replaced = this.findFactToReplace(newFact, existingFacts);
       if (replaced) {
-        markFactStale(this.operationId, replaced.id, `Explicitly replaced by newer message: ${newFact.rawText}`);
+        await markFactStale(this.operationId, replaced.id, `Explicitly replaced by newer message: ${newFact.rawText}`);
         newFact.replacesFactId = replaced.id;
       }
       return newFact;
@@ -67,13 +78,12 @@ export class ConflictResolver {
         const winner = this.resolveConflict(newFact, existing, conflict);
         if (winner === existing) {
           // New fact is rejected
-          markFactConflicting(this.operationId, newFact.id, conflict);
           newFact.isConflicting = true;
           newFact.conflictReason = conflict;
           return newFact;
         } else {
           // Existing fact is stale
-          markFactStale(this.operationId, existing.id, conflict);
+          await markFactStale(this.operationId, existing.id, conflict);
           newFact.replacesFactId = existing.id;
         }
       }
@@ -164,38 +174,50 @@ export class ConflictResolver {
     // 3. Explicit replacement statements win
     // 4. Official sources (District Office, Finance) win over informal (WhatsApp)
 
-    const newDate = new Date(newFact.date).getTime();
-    const existingDate = new Date(existingFact.date).getTime();
-
     // Family count: higher wins
     if (newFact.type === 'family_count') {
       const newCount = (newFact.data as any).count ?? (newFact.data as any).families ?? 0;
       const existingCount = (existingFact.data as any).count ?? (existingFact.data as any).families ?? 0;
-      return newCount >= existingCount ? newFact : existingFact;
+      if (newCount !== existingCount) return newCount >= existingCount ? newFact : existingFact;
+      return this.preferredByAuthorityAndDate(newFact, existingFact);
     }
 
     // Supplier price: newer date wins
     if (newFact.type === 'supplier_price') {
-      return newDate >= existingDate ? newFact : existingFact;
+      return this.preferredByDateAndAuthority(newFact, existingFact);
     }
 
     // Road status: newer wins (conditions change)
     if (newFact.type === 'road_status') {
-      return newDate >= existingDate ? newFact : existingFact;
+      return this.preferredByDateAndAuthority(newFact, existingFact);
     }
 
     // Medical/doctor availability: newer wins
     if (newFact.type === 'medical_info') {
-      return newDate >= existingDate ? newFact : existingFact;
+      return this.preferredByDateAndAuthority(newFact, existingFact);
     }
 
     // Volunteer info: newer wins
     if (newFact.type === 'volunteer_info') {
-      return newDate >= existingDate ? newFact : existingFact;
+      return this.preferredByDateAndAuthority(newFact, existingFact);
     }
 
     // Default: newer date wins
-    return newDate >= existingDate ? newFact : existingFact;
+    return this.preferredByAuthorityAndDate(newFact, existingFact);
+  }
+
+  private preferredByDateAndAuthority(newFact: ExtractedFact, existingFact: ExtractedFact): ExtractedFact {
+    const newDate = factTimestamp(newFact.date);
+    const existingDate = factTimestamp(existingFact.date);
+    if (newDate !== existingDate) return newDate > existingDate ? newFact : existingFact;
+    return this.preferredByAuthorityAndDate(newFact, existingFact);
+  }
+
+  private preferredByAuthorityAndDate(newFact: ExtractedFact, existingFact: ExtractedFact): ExtractedFact {
+    const newAuthority = sourceAuthority(newFact.source);
+    const existingAuthority = sourceAuthority(existingFact.source);
+    if (newAuthority !== existingAuthority) return newAuthority > existingAuthority ? newFact : existingFact;
+    return factTimestamp(newFact.date) >= factTimestamp(existingFact.date) ? newFact : existingFact;
   }
 
   /**
@@ -206,8 +228,13 @@ export class ConflictResolver {
     const data = fact.data as Record<string, any>;
 
     // Constraint: One truck cannot carry 10,000 kg (capacity 1,000 kg)
-    if (fact.type === 'transport_info' && data.capacityKg && data.capacityKg > 1000 && data.vehicleType === 'truck') {
-      return `Truck capacity ${data.capacityKg}kg exceeds maximum 1,000kg`;
+    const vehicles = fact.type === 'transport_info' && Array.isArray(data.vehicles) ? data.vehicles : [data];
+    for (const vehicle of vehicles) {
+      const vehicleType = vehicle.vehicleType || vehicle.type;
+      const capacity = Number(vehicle.capacityKg);
+      if (vehicleType === 'truck' && Number.isFinite(capacity) && capacity > 1000) {
+        return `Truck capacity ${capacity}kg exceeds maximum 1,000kg`;
+      }
     }
 
     // Constraint: Family ration is 3kg/day per NGO Director
@@ -229,4 +256,18 @@ export class ConflictResolver {
 
     return null;
   }
+}
+
+function sourceAuthority(source: string): number {
+  const value = source.toLowerCase();
+  if (/district relief office|government|official|finance|ngo director/.test(value)) return 4;
+  if (/coordinator|medical volunteer|driver|supplier|village contact/.test(value)) return 3;
+  if (/email/.test(value)) return 2;
+  if (/whatsapp/.test(value)) return 1;
+  return 0;
+}
+
+function factTimestamp(value: string): number {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
 }

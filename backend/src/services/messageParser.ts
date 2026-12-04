@@ -1,7 +1,17 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import type { RawMessage } from '@contracts/types';
-import { v4 as uuidv4 } from 'crypto';
+import type { RawMessage } from '../contracts';
+
+/**
+ * Simple UUID v4 generator
+ */
+function uuidv4(): string {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+    const r = Math.random() * 16 | 0;
+    const v = c === 'x' ? r : (r & 0x3 | 0x8);
+    return v.toString(16);
+  });
+}
 
 /**
  * Parse messages from a text file.
@@ -50,7 +60,7 @@ export function parseMessageFile(filePath: string): RawMessage[] {
 
 function detectLanguage(text: string): 'english' | 'roman_urdu' | 'mixed' {
   // Simple heuristic: check for common Roman Urdu words
-  const romanUrduWords = ['hai', 'hai', 'ka', 'ke', 'ki', 'se', 'mein', 'aur', 'ya', 'nahin', 'nahi', 'kya', 'kab', 'kaise', 'kitna', 'rate', 'rupees', 'rs', 'bhai', 'salam', 'kal', 'aaj', 'par', 'ko', 'lekin', 'magar', 'to', 'ab', 'naya', 'purana', 'khatam', 'ho', 'gaya', 'hai', 'tha', 'thi', 'the', 'bhi', 'sirf', 'bas', 'itna', 'utna', 'gaon', 'camp', 'families', 'aayi', 'aaye', 'chuki', 'chuka', 'ginti', 'ki', 'sarkari', 'list', 'dilli', 'bridge', 'sarak', 'band', 'pani', 'bohat', 'trucks', 'pickup', 'van', 'generator', 'cold', 'box', 'vaccines', 'insulin', 'must', 'stay', 'power', 'whole', 'trip', 'dr', 'sana', 'camps', 'until', 'pm', 'each', 'day', 'volunteers', 'confirmed', 'nobody', 'works', 'more', 'than', 'hours', 'am', 'shifts', 'needs', 'at', 'least', 'per', 'shift', 'filming', 'inside', 'school', 'camp', 'tomorrow', 'story', 'can', 'we', 'film', 'for', 'a'];
+  const romanUrduWords = ['hai', 'ka', 'ke', 'ki', 'se', 'mein', 'aur', 'ya', 'nahin', 'nahi', 'kya', 'kab', 'kaise', 'kitna', 'rate', 'rupees', 'rs', 'bhai', 'salam', 'kal', 'aaj', 'par', 'ko', 'lekin', 'magar', 'to', 'ab', 'naya', 'purana', 'khatam', 'ho', 'gaya', 'tha', 'thi', 'the', 'bhi', 'sirf', 'bas', 'itna', 'utna', 'gaon', 'camp', 'families', 'aayi', 'aaye', 'chuki', 'chuka', 'ginti', 'ki', 'sarkari', 'list', 'dilli', 'bridge', 'sarak', 'band', 'pani', 'bohat', 'trucks', 'pickup', 'van', 'generator', 'cold', 'box', 'vaccines', 'insulin', 'must', 'stay', 'power', 'whole', 'trip', 'dr', 'sana', 'camps', 'until', 'pm', 'each', 'day', 'volunteers', 'confirmed', 'nobody', 'works', 'more', 'than', 'hours', 'am', 'shifts', 'needs', 'at', 'least', 'per', 'shift', 'filming', 'inside', 'school', 'camp', 'tomorrow', 'story', 'can', 'we', 'film', 'for', 'a'];
 
   const words = text.toLowerCase().split(/\s+/);
   let urduCount = 0;
