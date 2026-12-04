@@ -13,7 +13,6 @@
   "dependencies": {
     "@fastify/multipart": "^8.3.1",
     "@google/genai": "^3.7.0",
-    "better-sqlite3": "^9.6.0",
     "dotenv": "^16.4.5",
     "fastify": "^4.28.1",
     "pino": "^9.3.2",
@@ -23,7 +22,6 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.11",
     "@types/node": "^22.5.0",
     "@vitest/coverage-v8": "^2.0.5",
     "tsx": "^4.16.5",
@@ -31,7 +29,6 @@
     "vitest": "^2.0.5"
   },
   "allowScripts": {
-    "better-sqlite3@9.6.0": true,
     "sqlite3@6.0.1": true
   }
 }
